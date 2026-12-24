@@ -3,7 +3,6 @@
 
     const API = 'create_string.php';
     const DEFAULT_COUNT = 500;
-    const ONLY_WORDS_ATTEMPTS = 20000;
     const $ = (id) => document.getElementById(id);
 
     const isLight = () => document.documentElement.getAttribute('data-theme') === 'light';
@@ -11,7 +10,6 @@
         ? {background: '#ffffff', color: '#1b2347', cancelButtonColor: '#8a94bd'}
         : {background: '#121a33', color: '#e8ecff', cancelButtonColor: '#3a4470'};
 
-    // رنگ‌های SweetAlert با تم فعلی هماهنگ می‌شوند
     const Toast = {
         fire: (opts) => Swal.fire(Object.assign({
             toast: true,
@@ -29,14 +27,43 @@
         }, palette(), opts))
     };
 
-    // axios + PHP $_POST: send as application/x-www-form-urlencoded
+    function normalizePersian(text, foldAlef = false) {
+        let out = String(text || '')
+            .replace(/[\s\u200C\u200B\uFEFF]+/g, '')
+            .replace(/[يیى]/g, 'ی')
+            .replace(/[كک]/g, 'ک')
+            .replace(/ة/g, 'ه')
+            .replace(/[أإٱ]/g, 'ا');
+        if (foldAlef) {
+            out = out.replace(/آ/g, 'ا');
+        }
+        return out;
+    }
+
+    const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+    }[c]));
+
     function post(data) {
         return axios.post(API, new URLSearchParams(data), {timeout: 60000});
     }
 
-    function toInt(value, fallback) {
-        const n = parseInt(value, 10);
-        return Number.isFinite(n) && n > 0 ? n : fallback;
+    function toLength(value, fallback) {
+        const raw = String(value ?? '').trim();
+        if (raw === '') return fallback;
+        const n = parseInt(raw, 10);
+        if (!Number.isFinite(n) || n < 0) return fallback;
+        return Math.min(n, 20);
+    }
+
+    function getErrorMessage(err, fallback) {
+        return (err && err.response && err.response.data && err.response.data.error)
+            || (err && err.message)
+            || fallback;
     }
 
     async function run() {
@@ -48,58 +75,77 @@
         }
 
         const btn = $('show-result');
+        const onlyWords = $('only-words').checked;
+        const saveMode = $('save-string').checked;
+        const foldAlef = $('fold-alef').checked;
+        const length = toLength($('length').value, 5);
+
         btn.disabled = true;
         $('total-count').textContent = '0';
+        $('total-count').title = '';
         $('saved-count').textContent = '0';
-        $('result').innerHTML = '<div class="empty"><div><div class="spinner"></div><p>در حال ساخت کلمات...</p></div></div>';
+        $('result').innerHTML = '<div class="empty"><div><div class="spinner"></div><p>در حال جستجوی کلمات...</p></div></div>';
 
         try {
             const {data} = await post({
                 string: letters,
-                count: $('only-words').checked ? ONLY_WORDS_ATTEMPTS : DEFAULT_COUNT,
-                length: toInt($('length').value, 5),
+                count: DEFAULT_COUNT,
+                length,
                 action: 'get-string',
-                'save-string': $('save-string').checked ? 1 : 0,
-                'only-words': $('only-words').checked ? 1 : 0
+                'save-string': saveMode ? 1 : 0,
+                'only-words': onlyWords ? 1 : 0,
+                'fold-alef': foldAlef ? 1 : 0
             });
-            render(data);
+            if (!data || data.ok === false) {
+                throw new Error((data && data.error) || 'پاسخ نامعتبر از سرور');
+            }
+            render(data, saveMode);
         } catch (err) {
             $('result').innerHTML = '';
             dialog.fire({
                 icon: 'error',
                 title: 'خطا در ارتباط با سرور',
-                text: err.message || 'دوباره تلاش کنید.'
+                text: getErrorMessage(err, 'دوباره تلاش کنید.')
             });
         } finally {
             btn.disabled = false;
         }
     }
 
-    function render(html) {
+    function render(payload, saveMode) {
         const box = $('result');
-        const tmp = document.createElement('div');
-        tmp.innerHTML = html;
+        const list = Array.isArray(payload.words) ? payload.words : [];
 
-        const meta = tmp.querySelector('.chars-meta');
-        const items = tmp.querySelectorAll('.chars-div');
-
-        if (!meta || !items.length) {
+        if (!list.length) {
+            $('total-count').textContent = '0';
+            $('saved-count').textContent = '0';
             box.innerHTML = '<div class="empty"><div><i class="fa fa-search"></i><p>نتیجه‌ای یافت نشد.</p></div></div>';
             return;
         }
 
-        $('total-count').textContent = meta.dataset.total;
-        $('saved-count').textContent = meta.dataset.saved;
-        box.innerHTML = '<div class="grid" id="grid"></div>';
-
-        const grid = $('grid');
         const collator = new Intl.Collator('fa');
-        Array.from(items)
-            .sort((a, b) => {
-                const savedDiff = Number(b.querySelector('.bg-success') !== null) - Number(a.querySelector('.bg-success') !== null);
-                return savedDiff || collator.compare(a.textContent.trim(), b.textContent.trim());
-            })
-            .forEach((el) => grid.appendChild(el));
+        list.sort((a, b) => {
+            const savedDiff = Number(Boolean(b.saved)) - Number(Boolean(a.saved));
+            return savedDiff || collator.compare(a.str, b.str);
+        });
+
+        $('total-count').textContent = String(list.length);
+        $('saved-count').textContent = String(list.filter((w) => w.saved).length);
+        if (typeof payload.elapsedMs === 'number') {
+            $('total-count').title = 'زمان پردازش: ' + payload.elapsedMs + ' میلی‌ثانیه';
+        }
+
+        const html = list.map((item) => {
+            const isSaved = Boolean(item.saved);
+            const word = escapeHtml(item.str);
+            const idAttr = item.id ? ` data-id="${Number(item.id)}"` : '';
+            const icon = saveMode
+                ? `<i class="fa ${isSaved ? 'fa-trash-o del-string text-danger' : 'fa-floppy-o save-string text-info'}"${idAttr} data-str="${word}" title="${isSaved ? 'حذف از ذخیره‌ها' : 'ذخیره کلمه'}"></i>`
+                : '';
+            return `<div class="chars-div" data-word="${word}"><div class="chars ${isSaved ? 'bg-success' : ''}">${icon}<span class="chars-text">${word}</span></div></div>`;
+        }).join('');
+
+        box.innerHTML = `<div class="grid" id="grid">${html}</div>`;
         search();
     }
 
@@ -116,22 +162,24 @@
     }
 
     function search() {
-        const filter = $('search').value.trim();
+        const foldAlef = $('fold-alef').checked;
+        const filter = normalizePersian($('search').value, foldAlef);
 
         document.querySelectorAll('.chars-div').forEach((el) => {
-            el.hidden = filter !== '' && !matches(el.textContent.trim(), filter);
+            const word = normalizePersian(el.dataset.word || el.textContent, foldAlef);
+            el.hidden = filter !== '' && !matches(word, filter);
         });
     }
 
     function swapIcon(icon, saving, id) {
         const card = icon.closest('.chars');
         const savedEl = $('saved-count');
-        savedEl.textContent = Math.max(0, parseInt(savedEl.textContent, 10) + (saving ? 1 : -1));
+        savedEl.textContent = String(Math.max(0, parseInt(savedEl.textContent, 10) + (saving ? 1 : -1)));
         icon.classList.remove('fa-floppy-o', 'save-string', 'text-info', 'fa-trash-o', 'del-string', 'text-danger');
         if (saving) {
             icon.classList.add('fa-trash-o', 'del-string', 'text-danger');
             icon.title = 'حذف از ذخیره‌ها';
-            icon.dataset.id = id;
+            if (id) icon.dataset.id = String(id);
             card.classList.add('bg-success');
         } else {
             icon.classList.add('fa-floppy-o', 'save-string', 'text-info');
@@ -145,10 +193,13 @@
         const str = icon.dataset.str;
         try {
             const {data} = await post({str, action: 'save-string'});
-            swapIcon(icon, true, String(data).trim());
+            if (!data || !data.ok) {
+                throw new Error((data && data.error) || 'ذخیره انجام نشد');
+            }
+            swapIcon(icon, true, data.id);
             Toast.fire({icon: 'success', title: 'ذخیره شد: ' + str});
         } catch (err) {
-            dialog.fire({icon: 'error', title: 'ذخیره انجام نشد', text: err.message});
+            dialog.fire({icon: 'error', title: 'ذخیره انجام نشد', text: getErrorMessage(err, 'دوباره تلاش کنید.')});
         }
     }
 
@@ -166,15 +217,17 @@
         if (!confirm.isConfirmed) return;
 
         try {
-            await post({id: icon.dataset.id || '', str, action: 'del-string'});
+            const {data} = await post({id: icon.dataset.id || '', str, action: 'del-string'});
+            if (!data || !data.ok) {
+                throw new Error((data && data.error) || 'حذف انجام نشد');
+            }
             swapIcon(icon, false);
             Toast.fire({icon: 'success', title: 'حذف شد'});
         } catch (err) {
-            dialog.fire({icon: 'error', title: 'حذف انجام نشد', text: err.message});
+            dialog.fire({icon: 'error', title: 'حذف انجام نشد', text: getErrorMessage(err, 'دوباره تلاش کنید.')});
         }
     }
 
-    // پرش یک‌صفحه‌ای: به اندازه‌ی ارتفاع صفحه منهای یک ردیف هم‌پوشانی، تا هیچ سطری جا نیفتد
     function pageScroll(direction) {
         const row = document.querySelector('.chars-div:not([hidden])');
         const overlap = (row ? row.offsetHeight : 60) + 10;
@@ -183,7 +236,7 @@
     }
 
     function toggleFab() {
-        $('fab-group').hidden = !document.getElementById('grid') || window.scrollY < 0 || document.documentElement.scrollHeight <= window.innerHeight;
+        $('fab-group').hidden = !document.getElementById('grid') || document.documentElement.scrollHeight <= window.innerHeight;
     }
 
     function applyTheme(theme) {
@@ -205,11 +258,10 @@
         new MutationObserver(toggleFab).observe($('result'), {childList: true, subtree: true, attributes: true, attributeFilter: ['hidden']});
 
         $('show-result').addEventListener('click', run);
-
         ['length', 'string'].forEach((id) =>
             $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); }));
-
         $('search').addEventListener('input', search);
+        $('fold-alef').addEventListener('change', search);
 
         $('result').addEventListener('click', (e) => {
             const icon = e.target.closest('i.save-string, i.del-string');

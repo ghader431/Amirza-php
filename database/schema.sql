@@ -1,0 +1,12 @@
+CREATE DATABASE IF NOT EXISTS amirza
+    CHARACTER SET utf8mb4
+    COLLATE utf8mb4_unicode_ci;
+
+USE amirza;
+
+CREATE TABLE IF NOT EXISTS strings (
+    id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    string VARCHAR(191) NOT NULL,
+    str_length INT UNSIGNED NOT NULL DEFAULT 0,
+    UNIQUE KEY uniq_string (string)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

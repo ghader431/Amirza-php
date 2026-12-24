@@ -1,166 +1,133 @@
 <?php
-class StringGeneratorDeep {
+
+require_once __DIR__ . '/StringGenerator.php';
+
+class StringGeneratorDeep
+{
+    private const MAX_COUNT = 50000;
+    private const MAX_LENGTH = 10;
+    private const CACHE_TTL = 60;
 
     private $database;
-    private $cacheEnabled = false;
+    private bool $cacheEnabled = false;
 
-    public function __construct($database = null) {
-        ini_set("display_errors", "on");
-        error_reporting(E_ALL);
-
+    public function __construct($database = null)
+    {
         $this->database = $database;
         $this->cacheEnabled = function_exists('apcu_fetch');
     }
 
-    public function generate($input) {
-
-        $cacheKey = 'string_gen_' . md5($input['string'] . $input['count'] . $input['length'] . ($input['save-string'] ?? 0));
-
-        if ($this->cacheEnabled) {
-            $cached = apcu_fetch($cacheKey);
-            if ($cached !== false) {
-                return $cached;
-            }
-        }
-
-        $result = $this->process($input);
-
-        // ذخیره در کش
-        if ($this->cacheEnabled) {
-            apcu_store($cacheKey, $result, 60);
-        }
-
-        return $result;
-    }
-
-    private function process($post): string
+    private function mbStrSplit(string $string): array
     {
-        $string = trim($post['string'] ?? '');
-        $string = str_replace(' ', '', $string);
-
         if ($string === '') {
-            return '<div class="alert alert-warning">لطفاً یک متن وارد کنید</div>';
+            return [];
         }
-
-        if (!isset($post['count']) || !isset($post['length'])) {
-            return '<div class="alert alert-danger">پارامترهای مورد نیاز ارسال نشده است</div>';
+        if (function_exists('mb_str_split')) {
+            return mb_str_split($string, 1, 'UTF-8');
         }
-
-        $count = (int)$post['count'];
-        $length = (int)$post['length'];
-
-        // محدودیت تعداد برای جلوگیری از فشار زیاد
-        $count = min($count, 50000);
-        $length = min($length, 10);
-
-        // تقسیم رشته
-        $chars = mb_str_split($string);
-        $charsCount = count($chars);
-
-        if ($charsCount === 0) {
-            return '<div class="alert alert-warning">کاراکتر معتبری یافت نشد</div>';
+        $chars = [];
+        $len = mb_strlen($string, 'UTF-8');
+        for ($i = 0; $i < $len; $i++) {
+            $chars[] = mb_substr($string, $i, 1, 'UTF-8');
         }
-
-        // دریافت رشته‌های ذخیره شده
-        $savedStrings = [];
-        if ($this->database) {
-            $dbResults = $this->database->select('strings', 'string');
-            $savedStrings = array_flip($dbResults);
-        }
-
-        // تولید رشته‌ها
-        $results = [];
-        $attempts = 0;
-        $minLC = min($length, $charsCount);
-
-       /* while ($count > $attempts) {
-            $keys = array_rand($chars, $minLC);
-            if (!is_array($keys)) {
-                $keys = [$keys];
-            }
-
-            $selected = [];
-            foreach ($keys as $key) {
-                $selected[] = $chars[$key];
-            }
-
-            $str = implode('', $selected);
-
-            if (!in_array($str, $results, true)) {
-                $results[] = $str;
-            }
-            $attempts++;
-        }*/
-
-        while ($count > $attempts) {
-            $selected = [];
-
-            // انتخاب تصادفی حروف با امکان تکرار
-            for ($i = 0; $i < $length; $i++) {
-                $randomIndex = rand(0, $charsCount - 1);
-                $selected[] = $chars[$randomIndex];
-            }
-
-            $str = implode('', $selected);
-            $results[$str] = true;  // استفاده از کلید برای جلوگیری از تکرار کلمه
-
-            $attempts++;
-        }
-
-        $results = array_keys($results);
-        asort($results);
-        return $this->buildHTML($results, $savedStrings, $post);
+        return $chars;
     }
 
-    private function buildHTML($results, $savedStrings, $post): string
+    /**
+     * دریافت یکباره نگاشت [string => id] برای جلوگیری از کوئری‌های N+1
+     */
+    private function getSavedMap(): array
     {
-        $saveMode = isset($post['save-string']) && $post['save-string'] == 1;
+        if (!$this->database) {
+            return [];
+        }
 
+        $generator = new StringGenerator($this->database);
+        return $generator->getSavedWordsMap();
+    }
+
+    /**
+     * تولید عمیق‌تر ترکیب‌ها (با امکان تکرار حروف) و خروجی JSON ساخت‌یافته
+     */
+    public function generateData(array $post): array
+    {
+        $startedAt = microtime(true);
+
+        $input = StringGenerator::normalizePersian((string)($post['string'] ?? ''), false);
+        if ($input === '') {
+            return [
+                'ok' => true,
+                'words' => [],
+                'total' => 0,
+                'savedCount' => 0,
+                'mode' => 'deep',
+                'elapsedMs' => 0.0,
+            ];
+        }
+
+        $count = min(max(1, (int)($post['count'] ?? 5000)), self::MAX_COUNT);
+        $length = min(max(1, (int)($post['length'] ?? 5)), self::MAX_LENGTH);
+
+        $cacheKey = 'amirza_deep_' . md5($input . '|' . $count . '|' . $length);
+        $results = false;
+
+        if ($this->cacheEnabled) {
+            $hit = false;
+            $cached = apcu_fetch($cacheKey, $hit);
+            if ($hit && is_array($cached)) {
+                $results = $cached;
+            }
+        }
+
+        if ($results === false) {
+            $chars = $this->mbStrSplit($input);
+            $charsCount = count($chars);
+            $unique = [];
+
+            for ($attempt = 0; $attempt < $count; $attempt++) {
+                $word = '';
+                for ($i = 0; $i < $length; $i++) {
+                    $word .= $chars[random_int(0, $charsCount - 1)];
+                }
+                $unique[$word] = true;
+            }
+
+            $results = array_keys($unique);
+            sort($results, SORT_STRING);
+
+            if ($this->cacheEnabled) {
+                apcu_store($cacheKey, $results, self::CACHE_TTL);
+            }
+        }
+
+        $savedMap = $this->getSavedMap();
         $savedItems = [];
         $unsavedItems = [];
 
-        foreach ($results as $str) {
-            $icon = '';
-            $exists = isset($savedStrings[$str]);
-            if ($saveMode) {
-                if ($exists && $this->database) {
-                    $id = (int)$this->database->get('strings', 'id', ['string' => $str]);
-                    $icon = sprintf(
-                        '<i class="fa fa-trash-o del-string text-danger" data-id="%d" data-str="%s"></i>',
-                        $id,
-                        htmlspecialchars($str, ENT_QUOTES, 'UTF-8')
-                    );
-                } else {
-                    $icon = sprintf(
-                        '<i class="fa fa-floppy-o save-string text-info" data-str="%s"></i>',
-                        htmlspecialchars($str, ENT_QUOTES, 'UTF-8')
-                    );
-                }
-            }
-
-            $item = sprintf(
-                '<div class="chars-div">
-                    <div class="chars %s">%s<span class="chars-text">%s</span></div>
-                </div>',
-                $exists ? 'bg-success' : '',
-                $icon,
-                htmlspecialchars($str, ENT_QUOTES, 'UTF-8')
-            );
-
-            if ($exists) {
+        foreach ($results as $word) {
+            $norm = StringGenerator::normalizePersian($word, false);
+            $isSaved = isset($savedMap[$norm]);
+            $item = [
+                'str' => $word,
+                'saved' => $isSaved,
+                'id' => $isSaved ? $savedMap[$norm] : null,
+            ];
+            if ($isSaved) {
                 $savedItems[] = $item;
             } else {
                 $unsavedItems[] = $item;
             }
         }
 
-        // کارت آمار
-        $html = '<div class="chars-meta" data-total="' . count($results) . '" data-saved="' . count($savedItems) . '"></div>';
+        $words = array_merge($savedItems, $unsavedItems);
 
-        // ترکیب نتایج
-        $html .= implode('', $savedItems);
-        $html .= implode('', $unsavedItems);
-
-        return $html;
+        return [
+            'ok' => true,
+            'words' => $words,
+            'total' => count($words),
+            'savedCount' => count($savedItems),
+            'mode' => 'deep',
+            'elapsedMs' => round((microtime(true) - $startedAt) * 1000, 1),
+        ];
     }
 }

@@ -1,113 +1,91 @@
 <?php
-ini_set("display_errors", "on");
-error_reporting(E_ALL);
-include_once "MedooCli.php";
-include_once "StringGenerator.php";
-include_once "StringGeneratorDeep.php";
 
-function getString($Alphabet, $length)
+declare(strict_types=1);
+
+ini_set('display_errors', '0');
+error_reporting(E_ALL);
+
+header('Content-Type: application/json; charset=utf-8');
+
+require_once __DIR__ . '/MedooCli.php';
+require_once __DIR__ . '/StringGenerator.php';
+require_once __DIR__ . '/StringGeneratorDeep.php';
+
+function respond(array $payload, int $status = 200): void
 {
-    $STR = '';
-    $Array = [];
-    $i = 0;
-    $Alphabet = array_map('trim', $Alphabet);
-    while ($i < $length) {
-        $RAND = rand(0, count($Alphabet) -1);
-        if (!in_array($RAND, $Array)) {
-            $Array[] = $RAND;
-            $i++;
-            $STR .= $Alphabet[$RAND];
-        }
-    }
-    return $STR;
+    http_response_code($status);
+    echo json_encode($payload, JSON_UNESCAPED_UNICODE);
+    exit;
 }
 
-$database = $database = new MedooCli([
+if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+    respond(['ok' => false, 'error' => 'فقط درخواست POST مجاز است.'], 405);
+}
+
+$action = trim((string)($_POST['action'] ?? ''));
+if ($action === '') {
+    respond(['ok' => false, 'error' => 'پارامتر action ارسال نشده است.'], 400);
+}
+
+$dbConfig = [
     'database_type' => 'mysql',
-    'server'        => '127.0.0.1',
-    'username'      => 'root',
-    'option'        => [PDO::ATTR_CASE => PDO::CASE_NATURAL],
-    'charset'       => 'utf8',
-    'database_name' => 'amirza',
-    'password'      => ''
-]);
+    'server'        => getenv('DB_HOST') ?: '127.0.0.1',
+    'database_name' => getenv('DB_NAME') ?: 'amirza',
+    'username'      => getenv('DB_USER') ?: 'root',
+    'password'      => getenv('DB_PASS') !== false ? getenv('DB_PASS') : '',
+    'charset'       => 'utf8mb4',
+    'option'        => [
+        PDO::ATTR_CASE => PDO::CASE_NATURAL,
+        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+    ],
+];
 
-switch ($_POST['action']) {
-    case 'get-string' : {
-        $generator = new StringGenerator($database);
-        $generator->setCacheTtl(600);
-        echo $generator->process($_POST);
-        break;
+$localConfigFile = __DIR__ . '/config.local.php';
+if (is_readable($localConfigFile)) {
+    $overrides = require $localConfigFile;
+    if (is_array($overrides)) {
+        $dbConfig = array_replace_recursive($dbConfig, $overrides);
     }
-    case 'get-string-deep' : {
-        $generator = new StringGeneratorDeep($database);
-        echo $generator->generate($_POST);
-        break;
-    }
-    case 'get-string-org' : {
-        $result = '';
+}
 
-        $string = trim($_POST['string']);
-        $string = str_replace(' ', '', $string);
-        if (trim($string) != '') {
-            $Len = (preg_match('/^[^\x{600}-\x{6FF}]+$/u', str_replace("\\\\", "", $string))) ? 1 : 2;
+try {
+    $database = new MedooCli($dbConfig);
+    $generator = new StringGenerator($database);
+    $generator->setCacheTtl(600);
 
-            $str = explode(' ', substr(chunk_split($_POST['string'], $Len, ' '), 0, -1));
-            $a = 1;
-            $b = 0;
-            $Array = $Saved = $NotSaved = [];
-            while ($a <= $_POST['count']) {
-                $STR = getString($str, $_POST['length']);
-                if (!in_array($STR, $Array)) {
-                    $Array[] = $STR;
-                    $b++;
-                }
-                $a++;
-            }
-            $allString = $database->select('strings', 'string');
-            asort($Array);
-            foreach ($Array as $Str) {
-                $icon = '';
-                //$id = (int)$database->get('strings', 'id', ['string' => $Str]);
-                $id = (int)in_array($Str, $allString);
-                $Color = ($id > 0) ? 'bg-success' : '';
-                if (isset($_POST['save-string']) && $_POST['save-string'] == 1) {
-                    $icon = ($id > 0) ? '<i class="fa fa-trash-o del-string text-danger" data-id="' . $id . '" data-str="' . $Str . '"></i>' : '<i class="fa fa-floppy-o save-string text-info" data-str="' . $Str . '"></i>';
-                }
-                $res = '
-                    <div class="col-xs-6 col-sm-3 col-md-2 col-lg-2 p-2 chars-div">
-                        <div class="chars '.$Color.'">' .$icon. '<span style="margin-right: 10px;">'.$Str . '</span></div>
-                    </div>
-                ';
-
-                if ($id > 0) {
-                    $Saved[] = $res;
-                }
-                else {
-                    $NotSaved[] = $res;
-                }
-            }
-            $result .= '<div class="col-xs-6 col-sm-3 col-md-2 col-lg-2 p-2"><div class="chars bg-info">تعداد نتایج : '.$b . '</div></div>';
-            foreach ($Saved as $S_Str) { $result .= $S_Str; }
-            foreach ($NotSaved as $NS_Str) { $result .= $NS_Str; }
+    switch ($action) {
+        case 'get-string': {
+            respond($generator->findWords($_POST));
         }
-        echo $result;
-        break;
-    }
-    case 'save-string' : {
-        $str = trim($_POST['str']);
-        $id = (int)$database->get('strings','id', ["AND" => ['string' => $str, "str_length" => (strlen($str)/2)]]);
-        if ($id == 0) { $id = $database->insert('strings',['string' => $str, "str_length" => (strlen($str)/2)]); }
-        echo (int)$id;
-        break;
-    }
-    case 'del-string' : {
-        if (!empty($_POST['id'])) {
-            $database->delete('strings', ['id' => (int)$_POST['id']]);
-        } elseif (!empty($_POST['str'])) {
-            $database->delete('strings', ['string' => trim($_POST['str'])]);
+
+        case 'get-string-deep': {
+            $deep = new StringGeneratorDeep($database);
+            respond($deep->generateData($_POST));
         }
-        echo 'ok';
-        break;
+
+        case 'save-string': {
+            $str = (string)($_POST['str'] ?? '');
+            $id = $generator->saveString($str);
+            if ($id <= 0) {
+                respond(['ok' => false, 'error' => 'کلمه معتبر نیست یا ذخیره انجام نشد.'], 400);
+            }
+            respond(['ok' => true, 'id' => $id, 'str' => StringGenerator::normalizePersian($str, false)]);
+        }
+
+        case 'del-string': {
+            $id = isset($_POST['id']) ? (int)$_POST['id'] : 0;
+            $str = (string)($_POST['str'] ?? '');
+            if (!$generator->deleteString($id, $str)) {
+                respond(['ok' => false, 'error' => 'شناسه یا متن کلمه برای حذف معتبر نیست.'], 400);
+            }
+            respond(['ok' => true]);
+        }
+
+        default: {
+            respond(['ok' => false, 'error' => 'عملیات نامعتبر است.'], 400);
+        }
     }
+} catch (Throwable $e) {
+    error_log('[Amirza-php] ' . $e->getMessage());
+    respond(['ok' => false, 'error' => 'خطای داخلی سرور یا اتصال به دیتابیس.'], 500);
 }
