@@ -22,11 +22,11 @@
 
 ## پیش‌نیازها
 
-- **PHP 7.4 یا بالاتر** (تست‌شده روی PHP 8.4)
+- مفسر **PHP 7.4 یا بالاتر** (تست‌شده روی PHP 8.4)
 - اکستنشن **`pdo_mysql`** برای اتصال به MySQL/MariaDB
 - اکستنشن **`mbstring`** برای پردازش صحیح یونیکد
 - اکستنشن **`apcu`** *(اختیاری، برای کش کردن)*
-- **MySQL** یا **MariaDB**
+- دیتابیس **MySQL** یا **MariaDB**
 
 ## نصب و راه‌اندازی
 
@@ -75,7 +75,7 @@ php -S localhost:8000
 
 تمام درخواست‌ها به‌صورت `POST` (`application/x-www-form-urlencoded`) به [`create_string.php`](create_string.php) ارسال می‌شوند و پاسخ JSON (`application/json; charset=utf-8`) برمی‌گردانند:
 
-| `action` | پارامترها | توضیح |
+| عملیات (`action`) | پارامترها | توضیح |
 | --- | --- | --- |
 | `get-string` *(پیش‌فرض رابط کاربری)* | `string`, `length` (`0` = همه طول‌ها), `count`, `only-words` (`0`/`1`), `fold-alef` (`0`/`1`) | جستجوی قطعی دیکشنری یا تولید تصادفی بدون سوگیری؛ خروجی: `{ ok, words: [{ str, saved, id }], total, savedCount, mode, elapsedMs }`. |
 | `get-string-deep` | `string`, `length` (حداکثر `10`), `count` (حداکثر `50000`) | تولید عمیق‌تر با امکان تکرار حروف (بدون کوئری N+1 و با خروجی JSON). |
