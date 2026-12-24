@@ -1,0 +1,21 @@
+@charset "utf-8";
+*, *:before, *:after {
+    box-sizing: border-box;
+}
+
+*, *::after, *::before {
+    box-sizing: border-box;
+    outline: none;
+}
+
+html,body {direction: rtl; text-align: left}
+
+.red {
+    color: #ff1610;
+    font-family: "b nazanin", sans-serif;
+    font-size: 20px;
+}
+
+h1 {color: #078600;}
+[name=gh]{color: brown;}
+#gh{color:#0707ea}
